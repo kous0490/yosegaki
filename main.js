@@ -10,6 +10,60 @@ let heading=0,pitch=0,roll=0,baseHeading=0,orientationActive=false,orientationLi
 let dragging=false,dragX=0,dragY=0,dragMoved=false,dragYaw=0,dragPitch=0;
 let hitAreas=[],layout=[],savedLayout=[],lastRender=0,viewW=0,viewH=0;
 const TAU=Math.PI*2,rad=Math.PI/180;
+
+function cardOptions(c){
+ const dim=v=>Number.isFinite(+v)?Math.max(.5,Math.min(2,+v)):1;
+ return {widthScale:dim(c.widthScale),heightScale:dim(c.heightScale),fontScale:dim(c.fontScale),
+ writing:c.writing==='vertical'?'vertical':'horizontal',
+ align:['left','center','right'].includes(c.align)?c.align:'center',
+ valign:['top','middle','bottom'].includes(c.valign)?c.valign:'middle'};
+}
+function paintCard(g,c,w,h){
+ const o=cardOptions(c),base=w/o.widthScale,pad=Math.min(base*.08,w*.2,h*.2),aw=w-2*pad,ah=h-2*pad;
+ const vertical=o.writing==='vertical', text=String(c.text||'').replace(/\r\n?/g,'\n');
+ g.save();g.beginPath();g.rect(-w/2,-h/2,w,h);g.clip();
+ g.fillStyle=/^#[0-9a-f]{6}$/i.test(c.bg)?c.bg:'#fff0dc';g.fillRect(-w/2,-h/2,w,h);
+ g.fillStyle=/^#[0-9a-f]{6}$/i.test(c.fg)?c.fg:'#292338';
+ let fs=Math.max(1,base*.14*o.fontScale),lines=[],step=0;
+ function wrap(){
+  g.font=`${fs}px sans-serif`;step=fs*1.25;lines=[];
+  for(const line of text.split('\n')){
+   let row='',used=0;
+   for(const ch of Array.from(line)){
+    const size=vertical?step:g.measureText(ch).width;
+    if(row&&used+size>(vertical?ah:aw)){lines.push(row);row='';used=0;}
+    row+=ch;used+=size;
+   }
+   lines.push(row);
+  }
+ }
+ wrap();
+ const overflow=lines.length*step>(vertical?aw:ah)||lines.some(line=>vertical?Array.from(line).length*step>ah:g.measureText(line).width>aw);
+ const left=-w/2+pad,top=-h/2+pad;
+ const offset=(space,used,a)=>a==='left'||a==='top'?0:a==='right'||a==='bottom'?space-used:(space-used)/2;
+ g.textBaseline='middle';
+ if(vertical){
+  const x0=left+offset(aw,lines.length*step,o.align)+lines.length*step-step/2;
+  g.textAlign='center';
+  lines.forEach((line,i)=>{
+   const chars=Array.from(line),y0=top+offset(ah,chars.length*step,o.valign)+step/2;
+   chars.forEach((ch,j)=>{
+    const x=x0-i*step,y=y0+j*step;
+    const forms={'、':'︑','。':'︒','「':'﹁','」':'﹂','『':'﹃','』':'﹄','（':'︵','）':'︶','ー':'丨','…':'︙'};
+    if(/[A-Za-z0-9]/.test(ch)){g.save();g.translate(x,y);g.rotate(Math.PI/2);g.fillText(ch,0,0);g.restore();}
+    else g.fillText(forms[ch]||ch,x,y);
+   });
+  });
+ }else{
+  const y0=top+offset(ah,lines.length*step,o.valign)+step/2;
+  g.textAlign=o.align;
+  const x=left+(o.align==='left'?0:o.align==='right'?aw:aw/2);
+  lines.forEach((line,i)=>g.fillText(line,x,y0+i*step));
+ }
+ g.restore();
+ return overflow;
+}
+
 function bytes(x){return Uint8Array.from(atob(x),c=>c.charCodeAt(0));}
 function norm(a){return Math.atan2(Math.sin(a),Math.cos(a));}
 async function decrypt(password){const r=await fetch('./content.enc.json',{cache:'no-store'});if(!r.ok)throw Error('content.enc.json がありません');const b=await r.json();if(b.version!==1||b.kdf!=='PBKDF2-SHA256'||b.cipher!=='AES-256-GCM')throw Error('暗号形式が違います');const m=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']);const k=await crypto.subtle.deriveKey({name:'PBKDF2',salt:bytes(b.salt),iterations:b.iterations,hash:'SHA-256'},m,{name:'AES-GCM',length:256},false,['decrypt']);return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(b.iv)},k,bytes(b.data))));}
@@ -39,8 +93,9 @@ function gallery(t,w,h){
   if(Math.abs(delta)>1.35||Math.abs(vertical)>1.3)continue;
   const x=w/2+Math.tan(delta)*f,y=h/2-Math.tan(vertical)*f;
   const depth=Math.max(.55,Math.cos(delta));
-  const cardW=Math.min(w*.22,85*scale,f*(TAU/Math.max(12,Math.ceil(layout.length/3)))*.72)*depth*item.scale;
-  const cardH=cardW*1.36;
+  const baseW=Math.min(w*.22,85*scale,f*(TAU/Math.max(12,Math.ceil(layout.length/3)))*.72)*depth*item.scale;
+  const card=cards[item.index-photos.length],o=card?cardOptions(card):{widthScale:1,heightScale:1};
+  const cardW=baseW*o.widthScale,cardH=baseW*1.36*o.heightScale;
   visible.push({item,x,y,cardW,cardH,depth});
  }
  visible.sort((a,b)=>a.depth-b.depth);
@@ -50,13 +105,7 @@ function gallery(t,w,h){
   round(-cw/2-3*scale,-ch/2-3*scale,cw+6*scale,ch+6*scale,7*scale,'#ffffffee');
   ctx.beginPath();ctx.roundRect(-cw/2,-ch/2,cw,ch,5*scale);ctx.clip();
   const img=photos[item.index],card=cards[item.index-photos.length];
-  if(card){
-    ctx.fillStyle=/^#[0-9a-fA-F]{6}$/.test(card.bg||'')?card.bg:'#fff0dc';ctx.fillRect(-cw/2,-ch/2,cw,ch);
-    ctx.fillStyle=/^#[0-9a-fA-F]{6}$/.test(card.fg||'')?card.fg:'#292338';ctx.textAlign='center';ctx.textBaseline='middle';
-    const lines=String(card.text||'').split('\n').flatMap(line=>{const out=[];for(let j=0;j<line.length;j+=11)out.push(line.slice(j,j+11));return out.length?out:['']}).slice(0,12);
-    const fs=Math.max(7,Math.min(cw/9,ch/Math.max(4,lines.length+1)));ctx.font=`${fs}px sans-serif`;
-    lines.forEach((line,k)=>ctx.fillText(line,0,(k-(lines.length-1)/2)*fs*1.25,cw*.9));
-  }else if(img){const ratio=img.width/img.height,br=cw/ch;let sx=0,sy=0,sw=img.width,sh=img.height;if(ratio>br){sw=img.height*br;sx=(img.width-sw)/2;}else{sh=img.width/br;sy=(img.height-sh)/2;}ctx.drawImage(img,sx,sy,sw,sh,-cw/2,-ch/2,cw,ch);}
+  if(card){paintCard(ctx,card,cw,ch);}else if(img){const ratio=img.width/img.height,br=cw/ch;let sx=0,sy=0,sw=img.width,sh=img.height;if(ratio>br){sw=img.height*br;sx=(img.width-sw)/2;}else{sh=img.width/br;sy=(img.height-sh)/2;}ctx.drawImage(img,sx,sy,sw,sh,-cw/2,-ch/2,cw,ch);}
   else{const grad=ctx.createLinearGradient(0,-ch/2,0,ch/2);grad.addColorStop(0,'#9bdedb');grad.addColorStop(1,'#a9a5ed');round(-cw/2,-ch/2,cw,ch,5*scale,grad);ctx.fillStyle='#17223a';ctx.textAlign='center';ctx.font=`${Math.max(12,18*scale)}px sans-serif`;ctx.fillText('思い出 '+(item.index+1),0,0);}
   ctx.restore();
   hitAreas.push({x,y,w:cw,h:ch,rotation:item.rotation,index:item.index});
@@ -64,7 +113,7 @@ function gallery(t,w,h){
  const badge=`${photos.length}枚・カード${cards.length}枚 · ${Math.round(((yaw%TAU)+TAU)%TAU/rad)}°`;
  statusEl.textContent=selected>=0?'写真を拡大表示中':(orientationActive?'周囲を見渡せます · ':'スワイプで周囲を見渡せます · ')+badge;
 }
-function openDetail(i){selected=i;const detail=$('#detail'),img=$('#detailImage');if(i>=photos.length){img.classList.add('hide');$('#detailEmpty').classList.remove('hide');$('#detailEmpty').textContent=cards[i-photos.length]?.text||'メッセージ';}else if(photos.length){const pic=photos[i];if(pic instanceof ImageBitmap){const c=document.createElement('canvas');c.width=pic.width;c.height=pic.height;c.getContext('2d').drawImage(pic,0,0);img.src=c.toDataURL('image/jpeg',.92);}else img.src=pic.src;img.classList.remove('hide');$('#detailEmpty').classList.add('hide');}else{img.classList.add('hide');$('#detailEmpty').classList.remove('hide');}$('#detailCounter').textContent=`${i+1} / ${layout.length}`;detail.classList.remove('hide');}
+function openDetail(i){selected=i;const detail=$('#detail'),img=$('#detailImage');if(i>=photos.length){const card=cards[i-photos.length];if(!card)return;const o=cardOptions(card),c=document.createElement('canvas');const factor=900/Math.max(o.widthScale,1.36*o.heightScale);c.width=Math.round(factor*o.widthScale);c.height=Math.round(factor*1.36*o.heightScale);const cg=c.getContext('2d');cg.translate(c.width/2,c.height/2);paintCard(cg,card,c.width,c.height);img.src=c.toDataURL('image/png');img.classList.remove('hide');$('#detailEmpty').classList.add('hide');}else if(photos.length){const pic=photos[i];if(pic instanceof ImageBitmap){const c=document.createElement('canvas');c.width=pic.width;c.height=pic.height;c.getContext('2d').drawImage(pic,0,0);img.src=c.toDataURL('image/jpeg',.92);}else img.src=pic.src;img.classList.remove('hide');$('#detailEmpty').classList.add('hide');}else{img.classList.add('hide');$('#detailEmpty').classList.remove('hide');}$('#detailCounter').textContent=`${i+1} / ${layout.length}`;detail.classList.remove('hide');}
 $('#detailClose').onclick=()=>{selected=-1;$('#detail').classList.add('hide');};
 canvas.addEventListener('pointerdown',e=>{if(phase!=='gallery'||selected>=0)return;dragging=true;dragMoved=false;dragX=e.clientX;dragY=e.clientY;canvas.setPointerCapture(e.pointerId);});
 canvas.addEventListener('pointermove',e=>{if(!dragging)return;const dx=e.clientX-dragX,dy=e.clientY-dragY;if(Math.abs(dx)+Math.abs(dy)>6)dragMoved=true;dragYaw-=dx/innerWidth*1.8;dragPitch=Math.max(-1.1,Math.min(1.1,dragPitch+dy/innerHeight*1.8));dragX=e.clientX;dragY=e.clientY;});
